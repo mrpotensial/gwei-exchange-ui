@@ -260,6 +260,21 @@ export const POOL_ABI = [
     stateMutability: "view",
     type: "function",
   },
+  // User configuration bitmap. The collateral bit of a reserve is `2 * id + 1` (`id` comes from getReserveData).
+  {
+    inputs: [{ internalType: "address", name: "user", type: "address" }],
+    name: "getUserConfiguration",
+    outputs: [
+      {
+        components: [{ internalType: "uint256", name: "data", type: "uint256" }],
+        internalType: "struct DataTypes.UserConfigurationMap",
+        name: "",
+        type: "tuple",
+      },
+    ],
+    stateMutability: "view",
+    type: "function",
+  },
   // Write functions
   {
     inputs: [
@@ -306,6 +321,17 @@ export const POOL_ABI = [
     ],
     name: "repay",
     outputs: [{ internalType: "uint256", name: "", type: "uint256" }],
+    stateMutability: "nonpayable",
+    type: "function",
+  },
+  // The "Use as collateral" switch.
+  {
+    inputs: [
+      { internalType: "address", name: "asset", type: "address" },
+      { internalType: "bool", name: "useAsCollateral", type: "bool" },
+    ],
+    name: "setUserUseReserveAsCollateral",
+    outputs: [],
     stateMutability: "nonpayable",
     type: "function",
   },

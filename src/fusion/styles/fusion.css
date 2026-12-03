@@ -1,0 +1,566 @@
+/*
+ * Gwei Fusion design system: tokens, base styles and glass utilities.
+ * Source of truth: design-v2/build/ctx/DESIGN-SYSTEM.md (sections 1, 3.15, 3.16 and 5).
+ *
+ * Every rule is scoped to .fusion-root (the app shell) or .fusion-layer (portaled overlays that
+ * mount outside the shell). Version 1 pages never get these rules.
+ */
+
+body:has(.fusion-root),
+.fusion-root,
+.fusion-layer {
+  --ground: #07070C;
+  --background: 240 26.315789% 3.725490%;
+}
+
+.fusion-root,
+.fusion-layer {
+  color-scheme: dark;
+
+  /* Middle surfaces */
+  --panel: #101117;
+  --raised: #1E1E26;
+  --hover: #272730;
+  --press: #30303A;
+  --chip: #1E1E26;
+  --chip-faint: #17171E;
+
+  /* lines */
+  --line: rgba(155, 157, 169, 0.08);
+  --line-2: rgba(155, 157, 169, 0.12);
+  --line-strong: rgba(155, 157, 169, 0.16);
+  --outline: rgba(155, 157, 169, 0.24);
+  --grid: rgba(245, 245, 247, 0.05);
+  --guide: rgba(245, 245, 247, 0.4);
+  --guide-soft: rgba(245, 245, 247, 0.24);
+
+  /* text */
+  --text: #f5f5f7;
+  --text-2: #9B9DA9;
+  --ink: #08080e;
+
+  /* brand */
+  --amber: #ffab00;
+  --amber-hover: #ffbc33;
+  --logo-amber-light: #ffbc33;
+
+  /* direction */
+  --up: #1fc77e;
+  --up-fill: rgba(31, 199, 126, 0.12);
+  --up-area: rgba(31, 199, 126, 0.14);
+  --up-bar: rgba(31, 199, 126, 0.4);
+  --down: #ff5468;
+  --down-fill: rgba(255, 84, 104, 0.12);
+  --down-area: rgba(255, 84, 104, 0.14);
+  --down-bar: rgba(255, 84, 104, 0.4);
+  --flat: #9c9fac;
+
+  /* health factor */
+  --hf-none: #f5f5f7;
+  --hf-safe: #1fc77e;
+  --hf-caution: #ffd60a;
+  --hf-risk: #ff5468;
+
+  /* data viz neutrals */
+  --bar-1: #c9ccda;
+  --bar-2: #6b6e80;
+  --bar-3: #6e7184;
+  --series-2: #8e9bff;
+  --radio-ring: #3a3b47;
+
+  /* overlays */
+  --scrim-sheet: rgba(4, 4, 8, 0.55);
+  --scrim-dialog: rgba(4, 4, 8, 0.6);
+  --fade-bottom: linear-gradient(to bottom, #07070C00, #07070Cd9);
+
+  /* third party brand buttons */
+  --brand-white: #ffffff;
+  --brand-white-ink: #1f1f1f;
+  --brand-white-hover: #e8e8ec;
+
+  /* radii */
+  --r-panel: 20px;
+  --r-block: 14px;
+  --r-row: 12px;
+  --r-sm: 8px;
+  --r-xs: 6px;
+  --r-input: 10px;
+  --r-pill: 999px;
+  --r-round: 50%;
+  --r-sheet: 28px 28px 0 0;
+  --r-tabbar: 31px;
+
+  /* spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* elevation (one toast shadow: 0.45) */
+  --shadow-toast: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-menu: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.5);
+  --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.5);
+  --shadow-sheet-up: 0 -8px 32px rgba(0, 0, 0, 0.4);
+  --ring-gap: 0 0 0 4px var(--panel);
+  --ring-well: inset 0 0 0 2px #f5f5f7;
+
+  /* fonts: the variables come from next/font (see fonts.ts) */
+  --font-ui: var(--font-figtree), "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-jetbrains), "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* toast position, set per page by the shell (desktop) and fixed on mobile */
+  --toast-top-d: 68px;
+  --toast-right-d: 16px;
+
+  font-family: var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.fusion-root {
+  background: var(--ground);
+  font-size: 14px;
+}
+
+.fusion-layer {
+  font-size: 14px;
+}
+
+/* Table headers and row hovers follow the nearest ground or card surface. */
+:where(.fusion-root, .fusion-layer, .fusion-root .bg-fu-ground, .fusion-layer .bg-fu-ground) {
+  --fu-table-background: var(--ground);
+  --fu-table-row-hover: var(--panel);
+  --fu-table-head: var(--panel);
+}
+:where(.fusion-root .bg-fu-panel, .fusion-layer .bg-fu-panel, .fusion-layer.bg-fu-panel) {
+  --fu-table-background: var(--panel);
+  --fu-table-row-hover: var(--chip);
+  --fu-table-head: var(--chip-faint);
+}
+
+/* Reset the few v1 global rules that would leak into the shell. :where() keeps specificity at 0,
+   so a utility class always wins. */
+:where(.fusion-root, .fusion-layer) * {
+  border-color: var(--line);
+  scrollbar-width: thin;
+  scrollbar-color: var(--hover) transparent;
+}
+
+:where(.fusion-root, .fusion-layer) button {
+  cursor: pointer;
+}
+
+/* A tap, a double tap or a drag does not highlight labels, numbers and buttons. Text you type stays selectable, so copy and
+   paste still work in fields. Addresses copy with their copy buttons. */
+:where(.fusion-root, .fusion-layer) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+:where(.fusion-root, .fusion-layer) :where(input, textarea, [contenteditable="true"]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+:where(.fusion-root, .fusion-layer) button:disabled {
+  cursor: default;
+}
+
+:where(.fusion-root, .fusion-layer) a {
+  color: inherit;
+  text-decoration: none;
+}
+
+:where(.fusion-root, .fusion-layer) :is(input, textarea) {
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+:where(.fusion-root, .fusion-layer) :is(input, textarea)::placeholder {
+  color: var(--text-2);
+  opacity: 1;
+}
+
+/* Number inputs: no spinners. */
+:where(.fusion-root, .fusion-layer) input[type="number"]::-webkit-outer-spin-button,
+:where(.fusion-root, .fusion-layer) input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.fu-no-scrollbar {
+  scrollbar-width: none !important;
+}
+.fu-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Selection */
+:where(.fusion-root, .fusion-layer) ::selection {
+  background: rgba(255, 171, 0, 0.3);
+  color: var(--text);
+}
+
+/*
+ * Focus ring (DESIGN-SYSTEM 3.15): amber outline, offset 2, on every interactive element.
+ * A control that draws its own focus style sets data-no-ring (amount inputs and text fields:
+ * the wrapper shows the ring with :focus-within).
+ */
+:where(.fusion-root, .fusion-layer)
+  :where(a, button, input, textarea, select, summary, [tabindex], [role="tab"], [role="switch"], [role="radio"], [role="checkbox"], [role="menuitem"], [role="menuitemradio"]):focus-visible:not([data-no-ring]) {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+/* Text fields and amount wells show no ring while you type in them (owner decision, 28 Nov): the caret shows the place.
+   Buttons, links and tabs keep the amber keyboard ring above. */
+
+/* Range sliders keep a custom focus style elsewhere. */
+:where(.fusion-root, .fusion-layer) input[type="range"]:focus-visible {
+  outline: none;
+}
+
+.fu-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Horizontal chip rows that overflow get a 28px right-edge mask (mobile). */
+.fu-row-mask {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+
+/* Motion ------------------------------------------------------------------------------------- */
+
+@keyframes fu-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes fu-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+@keyframes fu-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes fu-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes fu-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes fu-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes fu-countdown {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0%;
+  }
+}
+@keyframes fu-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* Footer ticker: the track holds two copies of the row, so moving it by half loops without a seam. */
+.fu-marquee {
+  animation: fu-marquee var(--fu-marquee-duration, 45s) linear infinite;
+}
+.fu-marquee:hover,
+.fu-marquee:focus-within,
+.fu-marquee[data-paused="true"] {
+  animation-play-state: paused;
+}
+.fu-marquee-mask {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+.fu-spin {
+  animation: fu-spin 0.8s linear infinite;
+}
+.fu-pulse {
+  animation: fu-pulse 1.6s ease-in-out infinite;
+}
+.fu-toast-enter {
+  animation: fu-toast-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.fu-countdown {
+  animation-name: fu-countdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* Overlays: a fast fade only (150ms). */
+.fu-overlay[data-state="open"] {
+  animation: fu-fade-in 150ms ease-out;
+}
+.fu-overlay[data-state="closed"] {
+  animation: fu-fade-out 120ms ease-in;
+}
+.fu-dialog[data-state="open"],
+.fu-float[data-state="open"],
+.fu-float[data-state="delayed-open"],
+.fu-float[data-state="instant-open"] {
+  animation: fu-pop-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.fu-dialog[data-state="closed"],
+.fu-float[data-state="closed"] {
+  animation: fu-fade-out 100ms ease-in;
+}
+
+/* Glass (DESIGN-SYSTEM section 5). Mobile tab bar and its scroll edge only. -------------------- */
+
+.fu-glass-bar {
+  background: var(--chip);
+  background: color-mix(in srgb, var(--chip) 70%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(190%) brightness(0.78);
+  backdrop-filter: blur(14px) saturate(190%) brightness(0.78);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.2),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.22),
+    0 12px 32px rgba(0, 0, 0, 0.42),
+    0 2px 6px rgba(0, 0, 0, 0.22);
+  isolation: isolate;
+}
+/* The rim and highlight need a positioned parent. :where keeps specificity 0 so a utility
+   such as "absolute" on the bar still wins. */
+:where(.fu-glass-bar) {
+  position: relative;
+}
+/* specular rim: brightest top-left and bottom-right */
+.fu-glass-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.55),
+    rgba(255, 255, 255, 0.1) 30%,
+    rgba(255, 255, 255, 0.02) 55%,
+    rgba(255, 255, 255, 0.14) 82%,
+    rgba(255, 255, 255, 0.34)
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+/* soft top highlight */
+.fu-glass-bar::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(120% 90% at 50% -25%, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0) 62%);
+}
+.fu-glass-bar > * {
+  position: relative;
+  z-index: 1;
+}
+/* selected: lighter glass lens under the amber symbol */
+.fu-glass-bar [aria-current="page"] {
+  background: var(--hover) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.18),
+    0 4px 12px rgba(0, 0, 0, 0.22);
+}
+.fu-glass-bar a,
+.fu-glass-bar button {
+  transition:
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 160ms ease;
+}
+.fu-glass-bar a:active,
+.fu-glass-bar button:active {
+  transform: scale(0.94);
+}
+
+/* Mobile tab bar (owner pick 28 Nov 2026): small see-through pill, like the old site's bar. */
+.fu-pill-bar {
+  background: rgba(8, 8, 14, 0.24);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+.fu-pill-bar a {
+  transition:
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 160ms ease,
+    color 160ms ease;
+}
+.fu-pill-bar a:active {
+  transform: scale(0.94);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .fu-pill-bar {
+    background: #15151f;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .fu-pill-bar {
+    background: #15151f;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* scroll edge: content under the bar softens and dims; 96px */
+.fu-scroll-edge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 96px;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--ground), transparent);
+  background: linear-gradient(to top, color-mix(in srgb, var(--ground) 70%, transparent), transparent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  -webkit-mask-image: linear-gradient(to top, #000 40%, transparent);
+  mask-image: linear-gradient(to top, #000 40%, transparent);
+}
+
+/* The fade under content, above the tab bar (110px). */
+.fu-fade-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 110px;
+  pointer-events: none;
+  background: var(--fade-bottom);
+}
+
+/* No backdrop-filter support: solid fallback. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .fu-glass-bar {
+    background: var(--chip);
+  }
+  .fu-glass-bar::before,
+  .fu-glass-bar::after {
+    display: none;
+  }
+  .fu-scroll-edge {
+    background: linear-gradient(to top, var(--ground) 45%, transparent);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .fu-glass-bar {
+    background: var(--chip);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .fu-glass-bar::before,
+  .fu-glass-bar::after {
+    display: none;
+  }
+  .fu-scroll-edge {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: linear-gradient(to top, var(--ground) 45%, transparent);
+  }
+}
+
+@media (prefers-contrast: more) {
+  .fu-glass-bar {
+    background: var(--chip);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
+  }
+  .fu-glass-bar::before,
+  .fu-glass-bar::after {
+    display: none;
+  }
+  .fu-glass-bar [aria-current="page"] {
+    background: color-mix(in srgb, var(--text) 22%, var(--chip)) !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fu-spin,
+  .fu-pulse,
+  .fu-toast-enter,
+  .fu-countdown,
+  .fu-marquee,
+  .fu-overlay,
+  .fu-dialog,
+  .fu-float {
+    animation: none !important;
+  }
+  .fu-glass-bar a,
+  .fu-glass-bar button {
+    transition: none;
+  }
+  .fu-glass-bar a:active,
+  .fu-glass-bar button:active {
+    transform: none;
+  }
+  .fusion-layer [vaul-drawer],
+  .fusion-layer [data-vaul-drawer],
+  .fusion-layer [data-vaul-overlay] {
+    transition-duration: 0s !important;
+    animation: none !important;
+  }
+  .fu-switch-knob {
+    transition: none !important;
+  }
+}

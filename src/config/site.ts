@@ -6,22 +6,22 @@ const baseUrl =
     : `https://${process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL}`
 
 export const siteConfig: SiteConfig = {
-  name: "GweiExchange",
+  name: "Gwei Exchange",
   author: "GE Team",
   description:
-    "A comprehensive demo showcasing how to build an embedded wallet using Turnkey.",
+    "Spot trading and lending on Monad. Trade tokens at live prices and supply or borrow assets in lending markets.",
   keywords: [
-    "Turnkey",
-    "Web3",
-    "Next.js",
-    "React",
-    "Tailwind CSS",
-    "Radix UI",
-    "shadcn/ui",
+    "Gwei Exchange",
+    "Monad",
+    "DEX",
+    "spot trading",
+    "token swap",
+    "crypto lending",
+    "DeFi",
   ],
   url: {
     base: baseUrl,
-    author: "https://turnkey.io",
+    author: baseUrl,
   },
   links: {
     github: "https://github.com/tkhq/demo-embedded-wallet",

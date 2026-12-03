@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { Address, getAddress } from "viem"
 import { env } from "@/env.mjs"
+import { resolveNetwork } from "../../_lib/network"
 
 export async function GET(
   req: NextRequest,
@@ -10,7 +11,14 @@ export async function GET(
     const { address: rawAddress } = await params
     const address = rawAddress as Address
     const searchParams = req.nextUrl.searchParams
-    const network = searchParams.get("network") || "sepolia"
+    // Accepts monad-mainnet, monad-testnet, mainnet, testnet, monad (v1 name for testnet) and sepolia.
+    const network = resolveNetwork(searchParams.get("network"))
+    if (!network) {
+      return NextResponse.json(
+        { error: "Unsupported network" },
+        { status: 400 }
+      )
+    }
 
     // Validate address
     try {
@@ -22,8 +30,8 @@ export async function GET(
       )
     }
 
-    // For Monad network
-    if (network === "monad") {
+    // For Monad networks (mainnet and testnet)
+    if (network === "monad-mainnet" || network === "monad-testnet") {
       // NOTE: Monad explorer (https://monad-testnet.socialscan.io) does not provide
       // a public transaction list API endpoint. We return empty transactions for now.
       //
@@ -35,8 +43,8 @@ export async function GET(
         transactions: [],
         // Include metadata to indicate this is expected behavior
         meta: {
-          network: "monad",
-          note: "Transaction history not available for Monad network"
+          network,
+          note: "Transaction history is not available for Monad networks yet"
         }
       })
     }

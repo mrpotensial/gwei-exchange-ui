@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
 import { TOKEN_LIST } from "@/config/tokens"
 import { Address, createPublicClient, erc20Abi, http } from "viem"
-import { networks, DEFAULT_NETWORK } from "@/config/network"
+import { networks } from "@/config/network"
+import { resolveNetwork } from "../../../_lib/network"
 import { getCached, setCached } from "@/lib/cache"
 import { CACHE_KEYS, CACHE_TTL } from "@/lib/cache-keys"
 import { env } from "@/env.mjs"
@@ -24,8 +25,17 @@ export async function GET(
       )
     }
 
-    // Check cache first
-    const cacheKey = CACHE_KEYS.balances(address)
+    // Network: monad-mainnet, monad-testnet, mainnet, testnet, monad (testnet) or sepolia. Absent means the default.
+    const network = resolveNetwork(req.nextUrl.searchParams.get("network"))
+    if (!network) {
+      return NextResponse.json(
+        { error: "Unsupported network" },
+        { status: 400 }
+      )
+    }
+
+    // Check cache first (the key includes the network)
+    const cacheKey = CACHE_KEYS.balances(address) + `:${network}`
     const cached = getCached(cacheKey)
 
     if (cached) {
@@ -40,7 +50,6 @@ export async function GET(
     }
 
     // Get RPC URL for the network
-    const network = DEFAULT_NETWORK
     const isMonad = network === "monad-testnet" || network === "monad-mainnet"
     const rpcUrl = isMonad
       ? (network === "monad-mainnet"

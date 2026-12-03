@@ -1,4 +1,3 @@
-import { fundWallet as serverFundWallet } from "@/actions/turnkey"
 import { TurnkeyBrowserClient } from "@turnkey/sdk-browser"
 import { TurnkeyServerClient } from "@turnkey/sdk-server"
 import { createAccount } from "@turnkey/viem"
@@ -17,9 +16,6 @@ import { env } from "@/env.mjs"
 import { networks, DEFAULT_NETWORK, NetworkKey } from "@/config/network"
 import type { Transaction } from "@/types/web3"
 import { createProxyTransport } from "./rpc-transport"
-
-import { showTransactionToast } from "./toast"
-import { truncateAddress } from "./utils"
 
 const networkConfig = networks[DEFAULT_NETWORK]
 
@@ -83,51 +79,6 @@ export const watchPendingTransactions = (
   }, 5000)
 
   return () => clearInterval(intervalId)
-}
-
-export const fundWallet = async (address: Address) => {
-  const fundingAmountText = "0.01 ETH"
-
-  try {
-    const publicClient = getPublicClient()
-    const hash = await serverFundWallet(address)
-
-    if (hash === "") {
-      throw new Error("unable to drip from faucet. You may be dripped out 💧")
-    }
-
-    const toastId = showTransactionToast({
-      hash,
-      title: "Funding wallet...",
-      description: `Sending ${fundingAmountText} to ${truncateAddress(address)}`,
-      type: "loading",
-    })
-
-    const transaction = await publicClient.waitForTransactionReceipt({
-      hash,
-    })
-
-    showTransactionToast({
-      id: toastId,
-      hash,
-      title: "Funds received! 🎉",
-      description: `Wallet funded with ${fundingAmountText}`,
-      type: "success",
-    })
-
-    return transaction
-  } catch (error: unknown) {
-    console.error("Error funding wallet:", error)
-
-    showTransactionToast({
-      title: "Error funding wallet",
-      description:
-        "Please try again or use https://www.alchemy.com/faucets/ethereum-sepolia",
-      type: "error",
-    })
-
-    throw error
-  }
 }
 
 export const getBalance = async (address: Address, network: NetworkKey = DEFAULT_NETWORK) => {

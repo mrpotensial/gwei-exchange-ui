@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { getAuthenticator, getAuthenticators } from "@/actions/turnkey"
 import { useTurnkey } from "@turnkey/react-wallet-kit"
 import { ShieldCheck } from "lucide-react"
 
@@ -18,16 +17,16 @@ export function Passkeys() {
   const [loading, setLoading] = useState<boolean>(true)
 
   useEffect(() => {
-    if (user && session?.organizationId) {
+    // Read with the user's own session; the parent-org API key must never serve this (see docs/security)
+    if (httpClient && user && session?.organizationId) {
       setLoading(true)
-      getAuthenticators(user.userId, session.organizationId).then(
-        (authenticators) => {
-          setAuthenticators(authenticators)
-          setLoading(false)
-        }
-      )
+      httpClient
+        .getAuthenticators({ userId: user.userId })
+        .then(({ authenticators }) => setAuthenticators(authenticators))
+        .catch((error) => console.error("Failed to load passkeys:", error))
+        .finally(() => setLoading(false))
     }
-  }, [user, session])
+  }, [httpClient, user, session])
 
   const removeAuthenticator = async (authenticatorId: string) => {
     if (!httpClient || !session?.organizationId) return
@@ -44,12 +43,11 @@ export function Passkeys() {
   }
 
   const onPasskeyAdded = async (authenticatorId: string) => {
-    if (!session?.organizationId) return
+    if (!httpClient || !session?.organizationId) return
 
-    const authenticator = await getAuthenticator(
+    const { authenticator } = await httpClient.getAuthenticator({
       authenticatorId,
-      session?.organizationId
-    )
+    })
     if (authenticator) {
       setAuthenticators((prev) => [...prev, authenticator])
     }

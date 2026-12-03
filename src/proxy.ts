@@ -39,31 +39,6 @@ function isValidOrigin(request: NextRequest): boolean {
   return ALLOWED_ORIGINS.has(origin)
 }
 
-function validateAuthToken(request: NextRequest): boolean {
-  const authHeader = request.headers.get("authorization")
-  const sessionCookie = request.cookies.get("__session")
-
-  // Must have at least one auth mechanism
-  if (!authHeader && !sessionCookie) {
-    return false
-  }
-
-  // If Bearer token, validate format
-  if (authHeader) {
-    if (!authHeader.startsWith("Bearer ")) return false
-    const token = authHeader.slice(7).trim()
-    // Token must be at least 20 chars (Turnkey sessions are much longer)
-    if (token.length < 20) return false
-  }
-
-  // If session cookie, validate it's non-empty
-  if (sessionCookie && (!sessionCookie.value || sessionCookie.value.length < 10)) {
-    return false
-  }
-
-  return true
-}
-
 export default async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname
   const method = request.method
@@ -78,27 +53,12 @@ export default async function proxy(request: NextRequest) {
     }
   }
 
-  // Protect Turnkey signing endpoint - requires valid auth token
-  if (pathname.startsWith("/api/turnkey-sign")) {
-    if (!validateAuthToken(request)) {
-      return NextResponse.json(
-        {
-          error: "Unauthorized - Valid authentication required",
-          message: "You must be logged in to sign transactions",
-        },
-        { status: 401 }
-      )
-    }
-  }
-
   return NextResponse.next()
 }
 
 // Configure which routes to run middleware on
 export const config = {
   matcher: [
-    // Protect Turnkey signing endpoint
-    "/api/turnkey-sign/:path*",
     // Protect RPC proxy
     "/api/rpc/:path*",
     // Protect transaction/balance endpoints

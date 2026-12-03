@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server"
-import { Address, createPublicClient, erc20Abi, http } from "viem"
-import { networks, DEFAULT_NETWORK, NetworkKey } from "@/config/network"
+import { Address, createPublicClient, erc20Abi, formatUnits, http } from "viem"
+import { networks } from "@/config/network"
 import { fetchTokensFromBackend } from "@/lib/token-registry"
 import { env } from "@/env.mjs"
+import { resolveNetwork } from "../_lib/network"
+import { getUsdPrices } from "../_lib/prices"
 
 // Force dynamic rendering for this API route
 export const dynamic = 'force-dynamic'
@@ -15,6 +17,16 @@ export const dynamic = 'force-dynamic'
  * Query params:
  * - address: Wallet address (required)
  * - tokenAddresses: Comma-separated token addresses (optional, defaults to all tokens)
+ * - network: monad-mainnet | monad-testnet | mainnet | testnet | monad (testnet) | sepolia. Default: NEXT_PUBLIC_NETWORK,
+ *   else monad-mainnet. An unknown value returns 400.
+ *
+ * USD: each row is `balance x price`. Prices come from the backend market list (`/api/tokens/prices` does not exist
+ * on the backend). `priceUsd` is `null` and `usdValue` is 0 when no truthful price exists.
+ *
+ * - fresh: `1` skips the in-process cache (read after a write, so a new balance is not hidden behind a 10 s old copy).
+ *
+ * Failures: a failed native read or a failed batch read answers 502 RPC_ERROR and is never cached or shown as 0.
+ * A token whose own call fails is left out of `balances` and listed in `failedTokens`.
  *
  * Example:
  * /api/balances?address=0x123...&tokenAddresses=0xabc...,0xdef...
@@ -43,6 +55,8 @@ export interface BalanceResponse {
   balances: TokenBalance[]
   totalUsdValue: number
   timestamp: string
+  /** Tokens whose balance could not be read. They are not in `balances`; a missing row is unknown, not zero. */
+  failedTokens?: Address[]
 }
 
 export interface TokenBalance {
@@ -53,12 +67,27 @@ export interface TokenBalance {
   balance: string // raw balance (bigint as string)
   formatted: string // human-readable with decimals
   usdValue: number
+  /** USD price of one token, or `null` when no truthful price exists. */
+  priceUsd: number | null
   isNative: boolean
+}
+
+/** Raw integer to a decimal string with at most 6 decimals (cut, not rounded). Exact for any size: no Number() on the raw value. */
+function formatRaw(raw: bigint, decimals: number): string {
+  const full = formatUnits(raw, decimals)
+  const [whole, frac = ""] = full.split(".")
+  return `${whole}.${frac.padEnd(6, "0").slice(0, 6)}`
 }
 
 // Simple in-memory cache
 const cache = new Map<string, { data: BalanceResponse; timestamp: number }>()
 const CACHE_TTL = 10000 // 10 seconds
+// The answer belongs to one wallet and changes with every transaction: no shared or CDN copy.
+const PRIVATE_NO_STORE = "private, no-store"
+
+function rpcError(detail: string) {
+  return NextResponse.json({ error: "The RPC did not answer", details: detail, code: "RPC_ERROR" }, { status: 502, headers: { "Cache-Control": "no-store" } })
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -74,9 +103,14 @@ export async function GET(req: NextRequest) {
       )
     }
 
-    // Get network from query params (default to DEFAULT_NETWORK)
-    const networkParam = searchParams.get("network") as NetworkKey | null
-    const network = networkParam && networkParam in networks ? networkParam : DEFAULT_NETWORK
+    // Network from the query. Absent means the default. A name the app does not know is an error.
+    const network = resolveNetwork(searchParams.get("network"))
+    if (!network) {
+      return NextResponse.json(
+        { error: "Unsupported network" },
+        { status: 400 }
+      )
+    }
 
     // Parse token addresses filter
     const requestedTokenAddresses = tokenAddressesParam
@@ -85,13 +119,11 @@ export async function GET(req: NextRequest) {
 
     // Check cache (include network in cache key)
     const cacheKey = `${walletAddress}-${network}-${tokenAddressesParam || "all"}`
-    const cached = cache.get(cacheKey)
+    const fresh = searchParams.get("fresh") === "1"
+    const cached = fresh ? undefined : cache.get(cacheKey)
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
       return NextResponse.json(cached.data, {
-        headers: {
-          "X-Cache-Status": "HIT",
-          "Cache-Control": "public, s-maxage=10, stale-while-revalidate=20",
-        },
+        headers: { "X-Cache-Status": "HIT", "Cache-Control": PRIVATE_NO_STORE },
       })
     }
 
@@ -126,35 +158,17 @@ export async function GET(req: NextRequest) {
     const balances: TokenBalance[] = []
     let totalUsdValue = 0
 
-    // Fetch real prices from backend market data API
-    const tokenPrices: Record<string, number> = {}
+    // USD prices from the backend market list. A failure leaves every price empty (value 0), never a guess.
+    let tokenPrices: Record<string, number | null> = {}
     try {
-      const backendUrl = process.env.BACKEND_API_URL || 'https://api.gwei.exchange'
-      const priceRes = await fetch(`${backendUrl}/api/tokens/prices`, {
-        headers: { 'Content-Type': 'application/json' },
-        next: { revalidate: 60 }, // Cache prices for 60 seconds
-      })
-      if (priceRes.ok) {
-        const priceData = await priceRes.json()
-        // Expected format: { prices: { MON: 1.00, WETH: 3500, ... } } or array
-        if (priceData?.prices) {
-          Object.assign(tokenPrices, priceData.prices)
-        } else if (Array.isArray(priceData)) {
-          priceData.forEach((p: { symbol: string; priceUSD?: number; price?: number }) => {
-            tokenPrices[p.symbol] = p.priceUSD || p.price || 0
-          })
-        }
-      }
-    } catch {
-      console.warn('[Balances API] Failed to fetch prices from backend, using fallbacks')
+      tokenPrices = await getUsdPrices(tokensToFetch.map(t => t.address))
+    } catch (error) {
+      console.warn('[Balances API] Failed to fetch prices from backend:', error instanceof Error ? error.message : error)
     }
-
-    // Fallback prices for stablecoins and common tokens if not fetched
-    const fallbackPrices: Record<string, number> = {
-      USDC: 1.00, USDT: 1.00, USDT0: 1.00, DAI: 1.00, tUSDC: 1.00, tUSDC2: 1.00,
-      tUSDT: 1.00, tDAI: 1.00,
+    const priceOf = (token: { address: string; symbol: string }): number | null => {
+      const price = tokenPrices[token.address.toLowerCase()]
+      return typeof price === "number" ? price : null
     }
-    const mockPrices = { ...fallbackPrices, ...tokenPrices }
 
     // Separate native and ERC20 tokens
     const nativeToken = tokensToFetch.find(t => t.isNative)
@@ -168,7 +182,9 @@ export async function GET(req: NextRequest) {
           address: walletAddress as Address
         })
       } catch (error) {
+        // A zero here would hide the wallet's MON. Fail the request instead.
         console.error('[Balances API] Failed to fetch native balance:', error)
+        return rpcError("native balance")
       }
     }
 
@@ -191,18 +207,18 @@ export async function GET(req: NextRequest) {
           allowFailure: true // Continue even if some calls fail
         }) as { status: 'success' | 'failure'; result?: bigint; error?: Error }[]
       } catch (error) {
-        console.error('[Balances API] Multicall failed, falling back to empty results:', error)
-        // If multicall itself fails, treat all as failures
-        erc20Results = erc20Tokens.map(() => ({ status: 'failure' as const }))
+        console.error('[Balances API] Multicall failed:', error)
+        return rpcError("batched token read")
       }
+      // Every call failing means the read did not work, not that the wallet is empty.
+      if (erc20Results.every((r) => r?.status !== 'success')) return rpcError("token reads")
     }
 
     // Process native token balance
     if (nativeToken) {
-      const formatted = (Number(nativeBalance) / Math.pow(10, nativeToken.decimals)).toFixed(6)
-      const formattedNumber = parseFloat(formatted)
-      const usdPrice = mockPrices[nativeToken.symbol] || 0
-      const usdValue = formattedNumber * usdPrice
+      const formatted = formatRaw(nativeBalance, nativeToken.decimals)
+      const usdPrice = priceOf(nativeToken)
+      const usdValue = usdPrice === null ? 0 : parseFloat(formatted) * usdPrice
       totalUsdValue += usdValue
 
       balances.push({
@@ -213,24 +229,26 @@ export async function GET(req: NextRequest) {
         balance: nativeBalance.toString(),
         formatted,
         usdValue,
+        priceUsd: usdPrice,
         isNative: true,
       })
     }
 
     // Process ERC20 token balances from multicall results
+    const failedTokens: Address[] = []
     for (let i = 0; i < erc20Tokens.length; i++) {
       const token = erc20Tokens[i]
       const result = erc20Results[i]
 
-      let rawBalance: bigint = 0n
-      if (result?.status === 'success' && result.result !== undefined) {
-        rawBalance = result.result
+      if (result?.status !== 'success' || result.result === undefined) {
+        failedTokens.push(token.address as Address)
+        continue
       }
+      const rawBalance: bigint = result.result
 
-      const formatted = (Number(rawBalance) / Math.pow(10, token.decimals)).toFixed(6)
-      const formattedNumber = parseFloat(formatted)
-      const usdPrice = mockPrices[token.symbol] || 0
-      const usdValue = formattedNumber * usdPrice
+      const formatted = formatRaw(rawBalance, token.decimals)
+      const usdPrice = priceOf(token)
+      const usdValue = usdPrice === null ? 0 : parseFloat(formatted) * usdPrice
       totalUsdValue += usdValue
 
       balances.push({
@@ -241,6 +259,7 @@ export async function GET(req: NextRequest) {
         balance: rawBalance.toString(),
         formatted,
         usdValue,
+        priceUsd: usdPrice,
         isNative: false,
       })
     }
@@ -252,16 +271,14 @@ export async function GET(req: NextRequest) {
       balances,
       totalUsdValue,
       timestamp: new Date().toISOString(),
+      ...(failedTokens.length > 0 && { failedTokens }),
     }
 
     // Cache response
     cache.set(cacheKey, { data: response, timestamp: Date.now() })
 
     return NextResponse.json(response, {
-      headers: {
-        "X-Cache-Status": "MISS",
-        "Cache-Control": "public, s-maxage=10, stale-while-revalidate=20",
-      },
+      headers: { "X-Cache-Status": fresh ? "BYPASS" : "MISS", "Cache-Control": PRIVATE_NO_STORE },
     })
   } catch (error) {
     console.error("[Balances API] Error:", error)

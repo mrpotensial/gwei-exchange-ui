@@ -104,8 +104,11 @@ export type NetworkKey = keyof typeof networks;
 export const DEFAULT_NETWORK: NetworkKey = (() => {
   const envNetwork = env.NEXT_PUBLIC_NETWORK;
   if (envNetwork === "monad") return "monad-testnet"; // backward compatibility
+  if (envNetwork === "mainnet") return "monad-mainnet";
+  if (envNetwork === "testnet") return "monad-testnet";
   if (envNetwork && envNetwork in networks) return envNetwork as NetworkKey;
-  return "monad-testnet";
+  // Owner decision (2026-10-07): the app is set up for Mainnet. Gwei contracts exist on chain 143 only.
+  return "monad-mainnet";
 })();
 
 // Helper to get network by chain ID

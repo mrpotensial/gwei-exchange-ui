@@ -10,7 +10,19 @@ export const env = createEnv({
    */
   client: {
     // Network configuration (safe to expose)
-    NEXT_PUBLIC_NETWORK: z.enum(["sepolia", "monad"]).default("sepolia"),
+    // "monad-mainnet" and "mainnet" select Monad mainnet (chain 143). "monad-testnet" and "testnet" select Monad testnet.
+    // "monad" (v1 name for testnet) and "sepolia" keep working. All real data lives on mainnet, so it is the default.
+    NEXT_PUBLIC_NETWORK: z
+      .enum(["monad-mainnet", "mainnet", "monad-testnet", "testnet", "monad", "sepolia"])
+      .default("monad-mainnet"),
+
+    // Fusion front end (src/fusion/lib/env.ts reads these two with its own parser, so the values stay plain strings).
+    // "false" hides the Faucet tab, /faucet and every "Get test tokens" button. Default: shown.
+    NEXT_PUBLIC_FAUCET_ENABLED: z.string().optional(),
+    // Mode overrides for the data services, for example "limit=live,alerts=mock". Empty means the defaults.
+    NEXT_PUBLIC_FUSION_DATA: z.string().optional(),
+    // Web push public key (public by design). The matching private key is the server variable VAPID_PRIVATE_KEY.
+    NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().optional(),
 
     // Public URLs (safe to expose)
     NEXT_PUBLIC_APP_URL: z.string().url().optional(),
@@ -52,16 +64,6 @@ export const env = createEnv({
     BLOCKVISION_API_KEY: z.string().optional(),
     COINGECKO_API_KEY: z.string().optional(),
 
-    // Turnkey Credentials (SERVER-ONLY)
-    TURNKEY_API_PUBLIC_KEY: z.string().optional(),
-    TURNKEY_API_PRIVATE_KEY: z.string().optional(),
-
-    // Warchest Turnkey (if used)
-    TURNKEY_WARCHEST_API_PUBLIC_KEY: z.string().optional(),
-    TURNKEY_WARCHEST_API_PRIVATE_KEY: z.string().optional(),
-    TURNKEY_WARCHEST_ORGANIZATION_ID: z.string().optional(),
-    WARCHEST_PRIVATE_KEY_ID: z.string().optional(),
-
     // Facebook OAuth secret
     FACEBOOK_SECRET_SALT: z.string().optional(),
 
@@ -81,6 +83,9 @@ export const env = createEnv({
   runtimeEnv: {
     // Client variables
     NEXT_PUBLIC_NETWORK: process.env.NEXT_PUBLIC_NETWORK,
+    NEXT_PUBLIC_FAUCET_ENABLED: process.env.NEXT_PUBLIC_FAUCET_ENABLED,
+    NEXT_PUBLIC_FUSION_DATA: process.env.NEXT_PUBLIC_FUSION_DATA,
+    NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
     NEXT_PUBLIC_BASE_URL: process.env.NEXT_PUBLIC_BASE_URL,
     NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL: process.env.NEXT_PUBLIC_VERCEL_URL,
@@ -101,12 +106,6 @@ export const env = createEnv({
     PIMLICO_API_KEY: process.env.PIMLICO_API_KEY, // NO NEXT_PUBLIC_!
     BLOCKVISION_API_KEY: process.env.BLOCKVISION_API_KEY, // NO NEXT_PUBLIC_!
     COINGECKO_API_KEY: process.env.COINGECKO_API_KEY,
-    TURNKEY_API_PUBLIC_KEY: process.env.TURNKEY_API_PUBLIC_KEY,
-    TURNKEY_API_PRIVATE_KEY: process.env.TURNKEY_API_PRIVATE_KEY,
-    TURNKEY_WARCHEST_API_PUBLIC_KEY: process.env.TURNKEY_WARCHEST_API_PUBLIC_KEY,
-    TURNKEY_WARCHEST_API_PRIVATE_KEY: process.env.TURNKEY_WARCHEST_API_PRIVATE_KEY,
-    TURNKEY_WARCHEST_ORGANIZATION_ID: process.env.TURNKEY_WARCHEST_ORGANIZATION_ID,
-    WARCHEST_PRIVATE_KEY_ID: process.env.WARCHEST_PRIVATE_KEY_ID,
     FACEBOOK_SECRET_SALT: process.env.FACEBOOK_SECRET_SALT,
     VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY,
     VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,

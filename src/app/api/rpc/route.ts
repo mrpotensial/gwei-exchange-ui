@@ -156,6 +156,12 @@ export async function POST(req: NextRequest) {
     let response: Response | null = null
     let lastError: Error | null = null
 
+    // A broadcast is not safe to repeat blindly. If the primary node does not answer in time it may still have accepted
+    // the transaction, so the proxy does not send it to the fallback. The caller holds the signed bytes and checks the hash.
+    const isBroadcast = method === "eth_sendRawTransaction"
+    const attemptTimeoutMs = isBroadcast ? 15000 : 5000
+    let primaryTimedOut = false
+
     // Try primary RPC first (if circuit not open)
     if (!isCircuitOpen(rpcUrl)) {
       try {
@@ -170,7 +176,7 @@ export async function POST(req: NextRequest) {
             method,
             params: params || [],
           }),
-          signal: AbortSignal.timeout(5000) // Reduced to 5s timeout
+          signal: AbortSignal.timeout(attemptTimeoutMs) // 5s for reads, 15s for a broadcast
         })
 
         if (response.ok) {
@@ -183,11 +189,12 @@ export async function POST(req: NextRequest) {
         recordFailure(rpcUrl)
         lastError = error as Error
         response = null
+        primaryTimedOut = isBroadcast && error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
       }
     }
 
     // Try fallback if primary failed
-    if ((!response || !response.ok) && networkConfig.fallback) {
+    if ((!response || !response.ok) && networkConfig.fallback && !primaryTimedOut) {
       const fallbackUrl = networkConfig.fallback
 
       if (!isCircuitOpen(fallbackUrl)) {
@@ -210,7 +217,7 @@ export async function POST(req: NextRequest) {
               method,
               params: params || [],
             }),
-            signal: AbortSignal.timeout(5000) // Reduced to 5s
+            signal: AbortSignal.timeout(attemptTimeoutMs)
           })
 
           if (response.ok) {

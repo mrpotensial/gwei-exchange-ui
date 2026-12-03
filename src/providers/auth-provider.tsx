@@ -2,21 +2,10 @@
 
 import { createContext, ReactNode, useContext, useReducer, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
-import { decode } from "jsonwebtoken"
-import {
-  createUserSubOrg,
-  getSubOrgId,
-  getSubOrgIdByEmail,
-  getSubOrgIdByUsername,
-  initEmailAuth,
-  oauth,
-} from "@/actions/turnkey"
 import userStore from "@/stores/userStore"
 import { googleLogout } from "@react-oauth/google"
 import { setStorageValue, StorageKeys } from "@turnkey/sdk-browser"
 import { useTurnkey } from "@turnkey/sdk-react"
-import { uncompressRawPublicKey } from "@turnkey/crypto"
-import { toHex } from "viem"
 
 import { Email, ReadOnlySession, User } from "@/types/turnkey"
 import { saveAccount } from "@/lib/saved-accounts"
@@ -101,24 +90,14 @@ const AuthContext = createContext<{
     credentialBundle: string
   }) => Promise<void>
   loginWithPasskey: (email?: Email) => Promise<void>
-  registerWithUsername: (username: string) => Promise<void>
   loginWithUsername: (username: string) => Promise<void>
-  loginWithOAuth: (credential: string, providerName: string) => Promise<void>
-  loginWithGoogle: (credential: string) => Promise<void>
-  loginWithApple: (credential: string) => Promise<void>
-  loginWithFacebook: (credential: string) => Promise<void>
   logout: () => Promise<void>
 }>({
   state: initialState,
   initEmailLogin: async () => {},
   completeEmailAuth: async () => {},
   loginWithPasskey: async () => {},
-  registerWithUsername: async () => {},
   loginWithUsername: async () => {},
-  loginWithOAuth: async () => {},
-  loginWithGoogle: async () => {},
-  loginWithApple: async () => {},
-  loginWithFacebook: async () => {},
   logout: async () => {},
 })
 
@@ -128,35 +107,14 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   // ✅ v5.x: Use sdk-react for all operations
   const { turnkey, indexedDbClient, passkeyClient } = useTurnkey()
 
-  const initEmailLogin = async (email: Email) => {
-    dispatch({ type: "LOADING", payload: true })
-    try {
-      // ✅ v5.x: Get public key from indexedDbClient
-      const publicKeyCompressed = await indexedDbClient?.getPublicKey()
-
-      if (!publicKeyCompressed) {
-        throw new Error("No public key found")
-      }
-
-      // ✅ v5.x: Uncompress the public key for server API
-      const targetPublicKey = toHex(
-        uncompressRawPublicKey(new Uint8Array(Buffer.from(publicKeyCompressed, "hex")))
-      )
-
-      const response = await initEmailAuth({
-        email,
-        targetPublicKey,
-      })
-
-      if (response) {
-        dispatch({ type: "INIT_EMAIL_AUTH" })
-        router.push(`/email-auth?userEmail=${encodeURIComponent(email)}`)
-      }
-    } catch (error: any) {
-      dispatch({ type: "ERROR", payload: error.message })
-    } finally {
-      dispatch({ type: "LOADING", payload: false })
-    }
+  // Email sign-in used a server action holding the parent-org API key with no auth
+  // (docs/security/2026-10-07-turnkey-server-actions.md). It never completed on the
+  // client either; Login v2 replaces it with Turnkey email OTP through the auth proxy.
+  const initEmailLogin = async (_email: Email) => {
+    dispatch({
+      type: "ERROR",
+      payload: "Email sign-in is not available. Continue with Google or Apple.",
+    })
   }
 
   const completeEmailAuth = async ({
@@ -195,108 +153,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   }
 
-  const registerWithUsername = async (username: string) => {
-    dispatch({ type: "LOADING", payload: true })
-
-    try {
-      if (!passkeyClient) {
-        throw new Error("Passkey client is not initialized.")
-      }
-
-      // Generate user ID as ArrayBuffer
-      const userIdArray = new Uint8Array(16)
-      window.crypto.getRandomValues(userIdArray)
-
-      const { encodedChallenge, attestation } =
-        await passkeyClient.createUserPasskey({
-          publicKey: {
-            user: {
-              id: userIdArray.buffer,
-              name: username,
-              displayName: username,
-            },
-          },
-        })
-
-      if (!encodedChallenge || !attestation) {
-        throw new Error("Failed to create passkey. Please try again.")
-      }
-
-      const { subOrg, user } = await createUserSubOrg({
-        username,
-        passkey: {
-          challenge: encodedChallenge,
-          attestation,
-        },
-      })
-
-      if (!subOrg || !user) {
-        throw new Error("Failed to create user or organization.")
-      }
-
-      const org = {
-        organizationId: subOrg.subOrganizationId,
-        organizationName: "",
-      }
-
-      const currentUser: User = {
-        userId: user.userId,
-        username: user.userName,
-        organization: org,
-      }
-
-      await setStorageValue(StorageKeys.CurrentUser, currentUser)
-
-      userStore.setUser({
-        userId: currentUser.userId,
-        username: currentUser.username,
-      })
-
-      router.push("/market")
-    } catch (error: any) {
-      dispatch({ type: "ERROR", payload: error.message })
-      console.error("Registration failed:", error)
-      throw error
-    } finally {
-      dispatch({ type: "LOADING", payload: false })
-    }
-  }
-
-
   const loginWithUsername = async (username: string) => {
     dispatch({ type: "LOADING", payload: true })
     try {
-      let subOrgId = await getSubOrgIdByUsername(username)
-      let loginResponse
-
-      if (!subOrgId) {
-        const userIdArray = new Uint8Array(16)
-        window.crypto.getRandomValues(userIdArray)
-
-        const { encodedChallenge, attestation } =
-          (await passkeyClient?.createUserPasskey({
-            publicKey: {
-              user: {
-                id: userIdArray.buffer,
-                name: username,
-                displayName: username,
-              },
-            },
-          })) || {}
-
-        if (encodedChallenge && attestation) {
-          await createUserSubOrg({
-            username,
-            passkey: {
-              challenge: encodedChallenge,
-              attestation,
-            },
-          })
-        }
+      if (!passkeyClient) {
+        throw new Error("Passkey sign-in is not available. Continue with Google or Apple.")
       }
 
       // ✅ v5.x: passkeyClient.login() works the same
-      loginResponse = await passkeyClient?.login()
+      const loginResponse = await passkeyClient?.login()
 
       if (loginResponse?.organizationId) {
         const userObj = loginResponseToUser(loginResponse)
@@ -329,10 +194,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         throw new Error("Email is required for passkey login")
       }
 
-      const subOrgId = await getSubOrgIdByEmail(email)
-
-      if (!subOrgId?.length) {
-        throw new Error("User not found. Please register first.")
+      if (!passkeyClient) {
+        throw new Error("Passkey sign-in is not available. Continue with Google or Apple.")
       }
 
       // ✅ v5.x: passkeyClient.login() works the same
@@ -360,77 +223,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   }
 
-  const loginWithOAuth = async (credential: string, providerName: string) => {
-    dispatch({ type: "LOADING", payload: true })
-    try {
-      // ✅ v5.x: Get compressed public key from indexedDbClient
-      const publicKeyCompressed = await indexedDbClient?.getPublicKey()
-
-      if (!publicKeyCompressed) {
-        throw new Error("No public key found")
-      }
-
-      // ✅ v5.x: Uncompress for server API
-      const publicKey = toHex(
-        uncompressRawPublicKey(
-          new Uint8Array(Buffer.from(publicKeyCompressed, "hex"))
-        )
-      ).replace("0x", "")
-
-      // Determine if the user has a sub-organization associated with their OAuth token
-      let subOrgId = await getSubOrgId({ oidcToken: credential })
-
-      if (!subOrgId) {
-        // User does not have a sub-organization associated with their OAuth token
-        // Create a new sub-organization for the user
-        const decoded = typeof credential === 'string' ? decode(credential) : null
-        const email = decoded && typeof decoded === 'object' && 'email' in decoded
-          ? (decoded as { email: string }).email
-          : null
-        const username = email ? email.split('@')[0] : `user_${Math.random().toString(36).substring(2, 10)}`
-
-        const { subOrg } = await createUserSubOrg({
-          username,
-          oauth: {
-            oidcToken: credential,
-            providerName,
-          },
-        })
-        subOrgId = subOrg.subOrganizationId
-      }
-
-      // ✅ v5.x: Use compressed public key for oauth server action
-      // Note: You need to use the compressed public key here because when the
-      // indexedDbClient stamps the request and the key is compared in the backend it expects the compressed version
-      const oauthResponse = await oauth({
-        credential,
-        publicKey: publicKeyCompressed,
-        subOrgId,
-      })
-
-      // ✅ v5.x: Login with session directly
-      await indexedDbClient?.loginWithSession(oauthResponse.session)
-
-      router.push("/market")
-    } catch (error: any) {
-      dispatch({ type: "ERROR", payload: error.message })
-    } finally {
-      dispatch({ type: "LOADING", payload: false })
-    }
-  }
-
-  const loginWithGoogle = async (credential: string) => {
-    await loginWithOAuth(credential, "Google Auth - Embedded Wallet")
-  }
-
-  const loginWithApple = async (credential: string) => {
-    await loginWithOAuth(credential, "Apple Auth - Embedded Wallet")
-  }
-
-  const loginWithFacebook = async (credential: string) => {
-    await loginWithOAuth(credential, "Facebook Auth - Embedded Wallet")
-  }
-
   const logout = async () => {
     try {
       // ✅ v5.x: Use turnkey.logout() instead of logoutUser()
@@ -453,11 +245,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         initEmailLogin,
         completeEmailAuth,
         loginWithPasskey,
-        loginWithOAuth,
-        loginWithGoogle,
-        loginWithApple,
-        loginWithFacebook,
-        registerWithUsername,
         loginWithUsername,
         logout,
       }}

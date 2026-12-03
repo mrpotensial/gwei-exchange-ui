@@ -12,6 +12,43 @@ let marketCache: Map<string, any> | null = null
 let marketCacheTimestamp = 0
 const MARKET_CACHE_TTL = 5 * 60 * 1000 // 5 minutes
 
+// Kuru lists over 90,000 markets, 100 per page by default, and many copies reuse the MON and USDC tickers with zero precision and
+// an empty book. A ticker lookup cannot find the real market, so a pair the app trades is pinned to Kuru's own market for it
+// (strict tokens, with an AMM vault).
+const PINNED_MARKETS: Record<string, string> = {
+  'MON/USDC': '0x065c9d28e428a0db40191a54d33d5b7c71a9c394',
+}
+const pinnedCache = new Map<string, { at: number; market: any }>()
+
+async function getPinnedMarket(address: string): Promise<any> {
+  const hit = pinnedCache.get(address)
+  if (hit && Date.now() - hit.at < MARKET_CACHE_TTL) return hit.market
+
+  try {
+    const response = await fetch(`${KURU_API_URL}/api/v2/markets/${address}`, {
+      headers: { 'Accept': 'application/json' },
+      signal: AbortSignal.timeout(10000)
+    })
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch market ${address}: ${response.status}`)
+    }
+
+    const result = await response.json()
+
+    if (!result.success || !result.data?.data) {
+      throw new Error('Invalid market response')
+    }
+
+    pinnedCache.set(address, { at: Date.now(), market: result.data.data })
+    return result.data.data
+
+  } catch (error) {
+    if (hit) return hit.market
+    throw error
+  }
+}
+
 /**
  * Fetch all Kuru markets and build a mapping
  */
@@ -170,12 +207,10 @@ export async function GET(req: NextRequest) {
       })
     }
 
-    // Get market mapping
-    const markets = await getKuruMarkets()
-
     // Find market for this symbol
     const lookupKey = pair || symbol
-    const market = markets.get(lookupKey)
+    const pinned = PINNED_MARKETS[lookupKey]
+    const market = pinned ? await getPinnedMarket(pinned) : (await getKuruMarkets()).get(lookupKey)
 
     if (!market) {
       // Return empty orderbook if no market found

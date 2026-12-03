@@ -1,6 +1,41 @@
 // NOTE: PWA disabled - using custom minimal sw.js registered manually
 // This prevents workbox from precaching 1000+ files causing retry loops
 
+const fs = require('fs')
+const path = require('path')
+
+/**
+ * One redirect for each lending reserve: /lend-market/<underlying address> to /lend/<symbol>.
+ * The reserves are read from src/config/lending.ts (the single source) because a CommonJS config cannot import TypeScript.
+ * A reserve address that is not in the file falls through to the generic /lend-market/:address rule below,
+ * and the Lend detail page accepts an address and canonicalises it to the symbol.
+ */
+function lendReserveRedirects() {
+    try {
+        const text = fs.readFileSync(path.join(__dirname, 'src', 'config', 'lending.ts'), 'utf8')
+        const start = text.indexOf('export const LENDING_RESERVES')
+        if (start < 0) return []
+        const end = text.indexOf('\n]', start)
+        const block = text.slice(start, end < 0 ? undefined : end)
+        const re = /symbol:\s*"([^"]+)"[\s\S]*?\n\s*address:\s*"(0x[a-fA-F0-9]{40})"/g
+        const out = []
+        const seen = new Set()
+        let m
+        while ((m = re.exec(block)) !== null) {
+            const [, symbol, address] = m
+            for (const source of new Set([address, address.toLowerCase()])) {
+                if (seen.has(source)) continue
+                seen.add(source)
+                out.push({ source: `/lend-market/${source}`, destination: `/lend/${symbol}`, permanent: true })
+            }
+        }
+        return out
+    } catch (error) {
+        console.warn('[next.config] Could not read lending reserves for redirects:', error && error.message)
+        return []
+    }
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
     // SECURITY FIX: Remove all env variables from here
@@ -21,6 +56,8 @@ const nextConfig = {
     // Turbopack config (default bundler in Next.js 16 for dev)
     // Production build uses --webpack flag (see package.json scripts)
     turbopack: {
+        // A stray pnpm-lock.yaml in the home folder made Next infer the home folder as the workspace root.
+        root: __dirname,
         resolveAlias: {
             // Node.js built-in modules: provide empty modules for browser/client builds
             // Required for Turnkey SDK packages that import these at top level
@@ -28,6 +65,13 @@ const nextConfig = {
             net: { browser: './src/lib/empty-module.ts' },
             tls: { browser: './src/lib/empty-module.ts' },
         },
+    },
+
+    experimental: {
+        // The on-disk Turbopack cache grew to 1.8 GB and restoring it ran memory past 3.5 GB within seconds
+        // while /markets never finished compiling. Writing it adds about 1 GB on top of the compile peak.
+        // A cold compile of /markets takes about 7s and peaks around 2.5 GB.
+        turbopackFileSystemCacheForDev: false,
     },
 
     // Image optimization - allow external token logo domains
@@ -92,6 +136,45 @@ const nextConfig = {
         '@peculiar/asn1-schema',
     ],
 
+    // Fusion (v2) routes. The old v1 pages live under /v1 for side-by-side checks.
+    // A redirect keeps the query string of the request unless the destination sets its own.
+    async redirects() {
+        return [
+            // The root opens Markets. Not permanent: the OAuth return and the landing may change later.
+            { source: '/', destination: '/markets', permanent: false },
+            { source: '/market', destination: '/markets', permanent: true },
+            { source: '/home', destination: '/markets', permanent: true },
+            // /spot?address=A&pair=P opens /trade/A. /spot with no address opens /trade (the last pair).
+            {
+                source: '/spot',
+                has: [{ type: 'query', key: 'address', value: '(?<address>0x[a-fA-F0-9]{40})' }],
+                destination: '/trade/:address',
+                permanent: true,
+            },
+            { source: '/spot', destination: '/trade', permanent: true },
+            // /swap?from=A&to=B opens Lite on B with A as the pay token. There is no Swap destination any more.
+            {
+                source: '/swap',
+                has: [
+                    { type: 'query', key: 'from', value: '(?<from>0x[a-fA-F0-9]{40})' },
+                    { type: 'query', key: 'to', value: '(?<to>0x[a-fA-F0-9]{40})' },
+                ],
+                destination: '/trade/:to?view=lite&from=:from',
+                permanent: true,
+            },
+            {
+                source: '/swap',
+                has: [{ type: 'query', key: 'to', value: '(?<to>0x[a-fA-F0-9]{40})' }],
+                destination: '/trade/:to?view=lite',
+                permanent: true,
+            },
+            { source: '/swap', destination: '/trade?view=lite', permanent: true },
+            { source: '/lend-market', destination: '/lend', permanent: true },
+            ...lendReserveRedirects(),
+            { source: '/lend-market/:address', destination: '/lend/:address', permanent: true },
+        ]
+    },
+
     // SECURITY: Add comprehensive security headers
     async headers() {
         return [
@@ -132,11 +215,11 @@ const nextConfig = {
                         value: [
                             "default-src 'self'",
                             "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://accounts.google.com https://appleid.cdn-apple.com https://connect.facebook.net",
-                            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+                            "style-src 'self' 'unsafe-inline' blob: https://fonts.googleapis.com",
                             "font-src 'self' https://fonts.gstatic.com data:",
                             "img-src 'self' data: blob: https: http:",
                             "connect-src 'self' https://api.gwei.exchange wss://api.gwei.exchange https://rpc.monad.xyz https://*.alchemy.com https://api.turnkey.com https://authproxy.turnkey.com https://*.turnkey.com https://accounts.google.com https://appleid.apple.com https://graph.facebook.com https://discord.com https://*.coinmarketcap.com",
-                            "frame-src 'self' blob: https://accounts.google.com https://appleid.apple.com https://www.facebook.com https://discord.com",
+                            "frame-src 'self' blob: https://accounts.google.com https://appleid.apple.com https://www.facebook.com https://discord.com https://export.turnkey.com https://import.turnkey.com",
                             "worker-src 'self' blob:",
                             "object-src 'none'",
                             "base-uri 'self'",

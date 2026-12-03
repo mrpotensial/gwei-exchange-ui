@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import { MONAD_TOKENS } from "@/config/tokens"
-import { TradingViewChart } from "@/app/(dashboard)/spot/TradingViewChart"
+import { TradingViewChart } from "@/app/v1/spot/TradingViewChart"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { getCurrentPrice } from "@/utils/dummyPriceData"

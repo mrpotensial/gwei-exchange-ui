@@ -1,10 +1,25 @@
 // app/api/swaps/quote/route.ts - Secure proxy with on-chain fallback
+//
+// Response fields added for Fusion:
+//   priceImpactSource  "quote" when the number comes from a quote engine, "unknown" when nobody measured it.
+//                      On-chain quotes give no impact, so they return priceImpactBPS 0 and source "unknown".
+//                      The old code reported the slippage tolerance as impact. It no longer does.
+//   minAmountOut       expectedAmountOut x (10000 - slippageBPS) / 10000, from the slippage in the request.
+//   pricing.price      output per input in token units (decimals applied).
+// Errors: 400 bad body or unknown network, 422 NO_LIQUIDITY (no route, answered in about 1 s),
+//         422 UNSUPPORTED_NETWORK (no aggregator on the network), 502 BACKEND_ERROR, 504 timeout.
 import { NextRequest, NextResponse } from "next/server"
 import { getCached, setCached } from "@/lib/cache"
 import { CACHE_KEYS } from "@/lib/cache-keys"
-import { getOnChainQuote } from "@/lib/aggregator-client"
+import { formatUnits } from "viem"
 import { getTokenBySymbol, getTokenByAddress, TokenInfo } from "@/config/tokens"
-import { networks, DEFAULT_NETWORK, NetworkKey } from "@/config/network"
+import { networks, NetworkKey } from "@/config/network"
+import { readOnChainQuote } from "../../_lib/quote"
+import { resolveNetwork } from "../../_lib/network"
+
+// A quote fixes a slippage floor for a real swap, so it may be reused only for a moment. The expiry is hard:
+// a hit does not extend it (see setCached fixedExpiry).
+const QUOTE_TTL_MS = 2_000
 
 // Disable static caching for this route
 export const dynamic = 'force-dynamic'
@@ -16,6 +31,13 @@ const BACKEND_API_KEY = process.env.BACKEND_API_KEY // Optional: if backend requ
 
 // RPC configuration for on-chain quotes
 const ALCHEMY_API_KEY = process.env.ALCHEMY_API_KEY
+
+// Public RPC for a retry when the primary RPC fails (the Alchemy key can be missing or wrong in development)
+function getPublicRpcUrl(network: string): string | null {
+  if (network === "monad-testnet") return 'https://testnet-rpc.monad.xyz'
+  if (network === "sepolia") return 'https://rpc.sepolia.org'
+  return null
+}
 
 // Helper to get RPC URL for a network
 function getRpcUrl(network: string): string {
@@ -38,6 +60,10 @@ function getRpcUrl(network: string): string {
  * Priority: address lookup > symbol lookup > create minimal TokenInfo for discovered tokens
  * This ensures correct token resolution even for tokens not in static config
  */
+// Tokens built from the client's own symbol (not in any registry). Their symbol is not unique, so no symbol-keyed
+// source (the backend fallback) may price them.
+const clientDescribed = new WeakSet<object>()
+
 function resolveToken(
   addressOrSymbol: string,
   symbolFallback: string | undefined,
@@ -47,31 +73,26 @@ function resolveToken(
   // First try to resolve by address (preferred - unique identifier)
   if (addressOrSymbol && addressOrSymbol.startsWith('0x') && addressOrSymbol.length === 42) {
     const tokenByAddress = getTokenByAddress(addressOrSymbol, network)
-    if (tokenByAddress) {
-      console.log(`[Swaps API] Resolved token by address: ${addressOrSymbol} -> ${tokenByAddress.symbol}`)
-      return tokenByAddress
-    }
+    if (tokenByAddress) return tokenByAddress
 
     // For discovered tokens not in static config, create minimal TokenInfo
     // This allows on-chain quotes to work with any token address
     if (symbolFallback) {
-      console.log(`[Swaps API] Creating minimal TokenInfo for discovered token: ${addressOrSymbol} (${symbolFallback})`)
-      return {
+      const minimal: TokenInfo = {
         address: addressOrSymbol as `0x${string}`,
         symbol: symbolFallback,
         name: symbolFallback,
         decimals: decimals || 18, // Default to 18 decimals
       }
+      clientDescribed.add(minimal)
+      return minimal
     }
   }
 
   // Fallback to symbol lookup (for backward compatibility)
   const symbolToUse = symbolFallback || addressOrSymbol
   const tokenBySymbol = getTokenBySymbol(symbolToUse, network)
-  if (tokenBySymbol) {
-    console.log(`[Swaps API] Resolved token by symbol: ${symbolToUse} -> ${tokenBySymbol.address}`)
-    return tokenBySymbol
-  }
+  if (tokenBySymbol) return tokenBySymbol
 
   console.warn(`[Swaps API] Failed to resolve token: ${addressOrSymbol} / ${symbolFallback}`)
   return undefined
@@ -103,19 +124,40 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Determine network (default to DEFAULT_NETWORK for backward compatibility)
-    const network: NetworkKey = networkParam && networkParam in networks ? networkParam : DEFAULT_NETWORK
-    console.log(`[Swaps API] Using network: ${network}, tokenIn: ${tokenIn}, tokenOut: ${tokenOut}`)
+    // Network: monad-mainnet, monad-testnet, mainnet, testnet, monad (testnet) or sepolia. Absent means the default.
+    const network: NetworkKey | null = resolveNetwork(typeof networkParam === 'string' ? networkParam : null)
+    if (!network) {
+      return NextResponse.json({ error: 'Unsupported network', code: 'INVALID_INPUT' }, { status: 400 })
+    }
+
+    // amountIn is a raw integer string. Reject anything else before BigInt() throws.
+    if (typeof amountIn !== 'string' && typeof amountIn !== 'number') {
+      return NextResponse.json({ error: 'amountIn must be a raw integer string', code: 'INVALID_INPUT' }, { status: 400 })
+    }
+    const amountInText = String(amountIn)
+    if (!/^[0-9]+$/.test(amountInText) || BigInt(amountInText) <= 0n) {
+      return NextResponse.json({ error: 'amountIn must be a positive raw integer', code: 'INVALID_INPUT' }, { status: 400 })
+    }
+    const requestedSlippage = Number.isFinite(Number(slippageBPS)) && Number(slippageBPS) >= 0 && Number(slippageBPS) < 10000
+      ? Math.round(Number(slippageBPS))
+      : 50
 
     // Create cache key based on request params (cache quotes for 5 seconds)
     // Use lowercase addresses for consistent cache keys
     const cacheKey = CACHE_KEYS.swapQuote(
       tokenIn.toLowerCase(),
       tokenOut.toLowerCase(),
-      amountIn,
-      slippageBPS || 50
+      amountInText,
+      requestedSlippage
     ) + `-${network}`
     const cached = getCached(cacheKey)
+
+    if (cached && (cached as { __failure?: unknown }).__failure) {
+      return NextResponse.json((cached as { __failure: unknown }).__failure, {
+        status: 422,
+        headers: { 'X-Cache-Status': 'HIT', 'Cache-Control': 'no-store' },
+      })
+    }
 
     if (cached) {
       return NextResponse.json(cached, {
@@ -133,45 +175,49 @@ export async function POST(req: NextRequest) {
     const tokenOutInfo = resolveToken(tokenOut, tokenOutSymbol, network, tokenOutDecimals)
 
     if (tokenInInfo && tokenOutInfo) {
-      console.log(`[Swaps API] Trying on-chain quote on ${network}...`)
-
-      // Select RPC URL based on network
+      // Select RPC URL based on network. Retry once on the public RPC when the primary RPC fails.
       const rpcUrl = getRpcUrl(network)
+      const readQuote = (url: string) =>
+        readOnChainQuote(tokenInInfo, tokenOutInfo, BigInt(amountInText), url, networks[network].viemChain, network)
 
-      const onChainQuote = await getOnChainQuote(
-        tokenInInfo,
-        tokenOutInfo,
-        BigInt(amountIn),
-        rpcUrl,
-        networks[network].viemChain,
-        network
-      )
+      let onChain = await readQuote(rpcUrl)
+      const publicRpc = getPublicRpcUrl(network)
+      if (!onChain.ok && onChain.reason === 'rpc' && publicRpc && publicRpc !== rpcUrl) {
+        onChain = await readQuote(publicRpc)
+      }
 
-      if (onChainQuote) {
-        // On-chain quote success! Return it directly
+      if (onChain.ok) {
+        // On-chain quote success. The minimum output uses the slippage of the request.
+        const expectedOut = onChain.expectedAmountOut
+        const minOut = (expectedOut * BigInt(10000 - requestedSlippage)) / 10000n
+        const inUnits = Number(formatUnits(BigInt(amountInText), tokenInInfo.decimals))
+        const outUnits = Number(formatUnits(expectedOut, tokenOutInfo.decimals))
+        const price = inUnits > 0 ? outUnits / inUnits : 0
+
         const transformedData = {
-          expectedAmountOut: onChainQuote.expectedAmountOut.toString(),
-          minAmountOut: onChainQuote.minAmountOut.toString(),
-          priceImpactBPS: Math.round((Number(onChainQuote.expectedAmountOut - onChainQuote.minAmountOut) * 10000) / Number(onChainQuote.expectedAmountOut)),
-          slippageBPS: onChainQuote.slippageBPS,
+          expectedAmountOut: expectedOut.toString(),
+          minAmountOut: minOut.toString(),
+          // The aggregator contract returns no price impact. 0 here means "not measured", not "no impact".
+          priceImpactBPS: 0,
+          priceImpactSource: 'unknown' as const,
+          slippageBPS: requestedSlippage,
+          quotedAt: Date.now(), // server time of the quote; a cache hit keeps it
           warnings: [],
           estimatedGas: '200000', // Conservative estimate for DEX swap
           route: {
-            router: onChainQuote.bestRouter,
+            router: onChain.bestRouter,
             path: [tokenInInfo.symbol, tokenOutInfo.symbol], // Use symbols for display
             dexName: 'DexAggregator (On-Chain)',
           },
           pricing: {
-            price: Number(onChainQuote.expectedAmountOut) / Number(amountIn),
-            inversePrice: Number(amountIn) / Number(onChainQuote.expectedAmountOut),
-            midPrice: Number(onChainQuote.expectedAmountOut) / Number(amountIn),
+            price,
+            inversePrice: price > 0 ? 1 / price : 0,
+            midPrice: price,
           },
         }
 
-        // Cache the response
-        setCached(cacheKey, transformedData, 5)
-
-        console.log('[Swaps API] ✅ ON-CHAIN quote SUCCESS')
+        // Cache the response. The expiry is fixed from the first write, so steady traffic cannot keep an old quote alive.
+        setCached(cacheKey, transformedData, QUOTE_TTL_MS, { fixedExpiry: true })
 
         return NextResponse.json(transformedData, {
           headers: {
@@ -182,11 +228,55 @@ export async function POST(req: NextRequest) {
         })
       }
 
-      console.log('[Swaps API] On-chain quote failed, falling back to backend API...')
+      // No route and no aggregator are final answers. Do not wait for the slow backend.
+      if (onChain.reason === 'no_route' || onChain.reason === 'no_contract') {
+        const noContract = onChain.reason === 'no_contract'
+        const failure = {
+          error: noContract ? 'Swaps are not available on this network' : 'No route for this pair',
+          details: onChain.detail,
+          code: noContract ? 'UNSUPPORTED_NETWORK' : 'NO_LIQUIDITY',
+        }
+        // Remember the answer for a short time, so a polling client does not repeat the RPC calls.
+        setCached(cacheKey, { __failure: failure }, QUOTE_TTL_MS, { fixedExpiry: true })
+        return NextResponse.json(failure, {
+          status: 422,
+          headers: { 'X-Data-Source': 'ON-CHAIN', 'Cache-Control': 'no-store' },
+        })
+      }
+
+      // The backend quotes Monad mainnet pools only. Its answer for another network would be wrong, so do not ask it.
+      if (network !== 'monad-mainnet') {
+        return NextResponse.json(
+          { error: 'The RPC for this network did not answer', details: onChain.detail, code: 'RPC_ERROR' },
+          { status: 502, headers: { 'X-Data-Source': 'ON-CHAIN' } }
+        )
+      }
+
+      // The backend prices by symbol. A symbol is not unique, so only tokens known by ADDRESS may use it.
+      // Otherwise a token called "USDC" would be quoted as the real USDC, and its minAmountOut would be wrong.
+      if (clientDescribed.has(tokenInInfo) || clientDescribed.has(tokenOutInfo)) {
+        return NextResponse.json(
+          { error: 'The RPC did not answer and this token has no verified fallback quote', details: onChain.detail, code: 'RPC_ERROR' },
+          { status: 502, headers: { 'X-Data-Source': 'ON-CHAIN' } }
+        )
+      }
+
+      console.warn(`[Swaps API] On-chain quote failed (${onChain.detail}), trying the backend`)
     } else {
-      console.log('[Swaps API] Token resolution failed, cannot get on-chain quote')
       if (!tokenInInfo) console.warn(`[Swaps API] Failed to resolve tokenIn: ${tokenIn}`)
       if (!tokenOutInfo) console.warn(`[Swaps API] Failed to resolve tokenOut: ${tokenOut}`)
+
+      if (network !== 'monad-mainnet') {
+        return NextResponse.json(
+          { error: 'Swaps are not available on this network', code: 'UNSUPPORTED_NETWORK' },
+          { status: 422 }
+        )
+      }
+      // An unresolved token has no symbol the backend could trust.
+      return NextResponse.json(
+        { error: 'Token not recognised, no quote', code: 'UNKNOWN_TOKEN' },
+        { status: 502 }
+      )
     }
 
     // If we have resolved token info but on-chain failed, we can still try backend
@@ -198,14 +288,12 @@ export async function POST(req: NextRequest) {
     const requestBody = {
       tokenIn: resolvedInSymbol,   // Backend expects symbols
       tokenOut: resolvedOutSymbol, // Backend expects symbols
-      amountIn,
-      slippageBPS: slippageBPS || 50,
+      amountIn: amountInText,
+      slippageBPS: requestedSlippage,
       maxPriceImpactBPS: maxPriceImpactBPS || 500,
       routingStrategy: routingStrategy || 'BEST_PRICE',
       network, // Pass network to backend
     }
-
-    console.log('[Swaps API] Fetching quote from backend API:', requestBody)
 
     // Call backend API
     const headers: Record<string, string> = {
@@ -222,7 +310,7 @@ export async function POST(req: NextRequest) {
       method: 'POST',
       headers,
       body: JSON.stringify(requestBody),
-      signal: AbortSignal.timeout(10000), // 10 second timeout
+      signal: AbortSignal.timeout(6000), // 6 second timeout: the on-chain path is the fast path
     })
 
     if (!response.ok) {
@@ -245,47 +333,30 @@ export async function POST(req: NextRequest) {
     }
 
     const backendData = await response.json()
-    console.log('[Swaps API] Quote fetched successfully')
 
     // Transform backend response to match frontend interface
-    // NOTE: Some fields are missing from backend and use fallback values
-    // See BACKEND_API_REQUIREMENTS.md for complete specification
     const transformedData = {
-      // ✅ Available from backend
       expectedAmountOut: backendData.quote?.expectedAmountOut || backendData.expectedAmountOut || '0',
       minAmountOut: backendData.quote?.minAmountOut || backendData.minAmountOut || '0',
-      priceImpactBPS: backendData.quote?.priceImpactBPS || backendData.priceImpactBPS || 0,
-      slippageBPS: backendData.quote?.slippageBPS || backendData.slippageBPS || slippageBPS || 50,
+      priceImpactBPS: Number(backendData.quote?.priceImpactBPS ?? backendData.priceImpactBPS ?? 0) || 0,
+      // "quote" only when the backend sent a number. A missing number is "unknown", not 0 impact.
+      priceImpactSource: (backendData.quote?.priceImpactBPS ?? backendData.priceImpactBPS) !== undefined
+        ? 'quote' as const
+        : 'unknown' as const,
+      slippageBPS: requestedSlippage,
+      quotedAt: Date.now(),
       warnings: backendData.quote?.warnings || backendData.warnings || [],
-
-      // ❌ TODO (Backend): Add `estimatedGas` field to response
-      // Currently using hardcoded default of 150k gas units
-      // Backend should return actual gas estimate from aggregator contract
       estimatedGas: backendData.quote?.estimatedGas || backendData.estimatedGas || '150000',
 
       route: {
-        // ❌ TODO (Backend): Add `routerAddress` to route object
-        // This is CRITICAL - frontend needs actual router address for swap execution
-        // Backend should return the router adapter address from findBestRoute()
         router: backendData.quote?.route?.routerAddress || backendData.route?.router || '0x0000000000000000000000000000000000000000',
-
-        // ❌ TODO (Backend): Add `path` array for multi-hop swaps
-        // Currently assumes direct swap [tokenIn → tokenOut]
-        // For indirect routes, should return full path like [WMON, USDT, YAKI]
         path: backendData.quote?.route?.path || [resolvedInSymbol, resolvedOutSymbol],
-
-        // ✅ Available from backend
         dexName: backendData.quote?.route?.dexName || backendData.route?.dexName || 'Unknown DEX',
         poolAddress: backendData.quote?.route?.pairAddress || backendData.route?.poolAddress,
       },
 
       pricing: {
-        // ✅ Available from backend
         price: parseFloat(backendData.quote?.effectivePrice || backendData.effectivePrice || '0'),
-
-        // ❌ TODO (Backend): Add `inversePrice` to pricing object (optional)
-        // Currently calculated frontend-side, but better if backend provides it
-        // to avoid floating point precision issues
         inversePrice: backendData.quote?.pricing?.inversePrice ||
           (backendData.quote?.effectivePrice ? 1 / parseFloat(backendData.quote.effectivePrice) : 0),
 
@@ -293,8 +364,8 @@ export async function POST(req: NextRequest) {
       },
     }
 
-    // Cache the transformed response for 5 seconds
-    setCached(cacheKey, transformedData, 5)
+    // Cache the transformed response (fixed expiry, see QUOTE_TTL_MS)
+    setCached(cacheKey, transformedData, QUOTE_TTL_MS, { fixedExpiry: true })
 
     return NextResponse.json(transformedData, {
       headers: {

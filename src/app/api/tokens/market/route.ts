@@ -19,11 +19,17 @@ const CDN_CACHE_HEADERS = {
   "Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",
 } as const
 
-async function fetchBackendMarketData(params?: { limit?: number; offset?: number }) {
+// Sort keys the backend accepts (`INVALID_SORT_FIELD` lists them). The default is volume, descending.
+const SORT_FIELDS = new Set(['volume', 'marketCap', 'swaps', 'price', 'liquidity', 'name', 'priceChange', 'age'])
+const SORT_ORDERS = new Set(['asc', 'desc'])
+
+async function fetchBackendMarketData(params?: { limit?: number; offset?: number; sortBy?: string; order?: string }) {
   const url = new URL('/api/price-feed/tokens/market', BACKEND_API_URL)
 
   if (params?.limit) url.searchParams.set('limit', String(params.limit))
   if (params?.offset) url.searchParams.set('offset', String(params.offset))
+  if (params?.sortBy) url.searchParams.set('sortBy', params.sortBy)
+  if (params?.order) url.searchParams.set('order', params.order)
 
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), 25000)
@@ -51,11 +57,33 @@ async function fetchBackendMarketData(params?: { limit?: number; offset?: number
 
 export async function GET(req: NextRequest) {
   try {
-    const limit = parseInt(req.nextUrl.searchParams.get('limit') || '100')
-    const offset = parseInt(req.nextUrl.searchParams.get('offset') || '0')
+    const sp = req.nextUrl.searchParams
+    // The backend caps one request at 100 rows. A bad number falls back to the default instead of becoming NaN.
+    const rawLimit = parseInt(sp.get('limit') || '100', 10)
+    const rawOffset = parseInt(sp.get('offset') || '0', 10)
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 100
+    const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0
+
+    // Sorting: forwarded to the backend. `volume` and `desc` are the backend defaults.
+    const sortBy = sp.get('sortBy') || 'volume'
+    const order = (sp.get('order') || 'desc').toLowerCase()
+    if (!SORT_FIELDS.has(sortBy) || !SORT_ORDERS.has(order)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: !SORT_FIELDS.has(sortBy)
+            ? `Invalid sortBy: ${sortBy}. Must be one of: ${Array.from(SORT_FIELDS).join(', ')}`
+            : `Invalid order: ${order}. Must be asc or desc`,
+          code: 'INVALID_INPUT',
+          data: { tokens: [] },
+          pagination: { total: 0, limit: 0, offset: 0 },
+        },
+        { status: 400 }
+      )
+    }
 
     // In-process cache (warm edge worker — skips backend roundtrip)
-    const cacheKey = CACHE_KEYS.marketData() + `:${limit}:${offset}`
+    const cacheKey = CACHE_KEYS.marketData() + `:${limit}:${offset}:${sortBy}:${order}`
     const cached = getCached(cacheKey)
 
     if (cached) {
@@ -67,7 +95,7 @@ export async function GET(req: NextRequest) {
       })
     }
 
-    const data = await fetchBackendMarketData({ limit, offset })
+    const data = await fetchBackendMarketData({ limit, offset, sortBy, order })
     setCached(cacheKey, data, CACHE_TTL.marketData)
 
     return NextResponse.json(data, {

@@ -198,7 +198,7 @@ async function fetchLendingData(): Promise<LendingMarketData[]> {
         available: formatUSD(availableUSD),
         availableRaw: availableRaw.toString(),
         collateralFactor: basisPointsToPercent(reserve.ltv),
-        priceUSD: priceUSD.toFixed(4),
+        priceUSD: priceUSD.toFixed(8),
         aTokenAddress: reserve.aTokenAddress,
         variableDebtTokenAddress: reserve.variableDebtTokenAddress,
         stableDebtTokenAddress: reserve.stableDebtTokenAddress,
@@ -248,74 +248,73 @@ function generateFallbackData(): LendingMarketData[] {
 
 // Stale cache key with longer TTL - used as fallback when RPC fails
 const STALE_CACHE_KEY = "lending:all:stale"
+const STALE_TTL_MS = 5 * 60 * 1000
+
+/**
+ * What the route remembers. `source` is where the data came from and `at` is when it was read from the chain (ms).
+ * A cache hit sends the ORIGINAL source again, so a client can tell chain data from the zero fallback.
+ * Header `X-Data-Source`: "on-chain" | "stale-cache" (RPC failed, last good chain read, see `X-Data-Updated-At`) |
+ * "stale-cache-error" (same, after an exception) | "fallback" (invented zeros: never show as real). `X-Data-Updated-At` is ms.
+ */
+type LendingSource = "on-chain" | "stale-cache" | "stale-cache-error" | "fallback"
+type LendingEntry = { data: LendingMarketData[]; source: LendingSource; at: number }
+type StaleEntry = { data: LendingMarketData[]; at: number }
+
+const CDN = "public, s-maxage=30, stale-while-revalidate=60"
+
+function respond(entry: LendingEntry, cacheStatus: "HIT" | "MISS" | "STALE") {
+  return NextResponse.json(entry.data, {
+    headers: {
+      "X-Cache-Status": cacheStatus,
+      "X-Data-Source": entry.source,
+      "X-Data-Updated-At": String(entry.at),
+      // Zeros that were invented must not sit in a shared cache.
+      "Cache-Control": entry.source === "fallback" ? "no-store" : CDN,
+    },
+  })
+}
 
 export async function GET() {
   try {
     // Check cache first
     const cacheKey = CACHE_KEYS.lendingMarket()
-    const cached = getCached<LendingMarketData[]>(cacheKey)
-
-    if (cached) {
-      return NextResponse.json(cached, {
-        headers: {
-          "X-Cache-Status": "HIT",
-          "X-Data-Source": "cache",
-          "Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",
-        },
-      })
-    }
+    const cached = getCached<LendingEntry>(cacheKey)
+    if (cached) return respond(cached, "HIT")
 
     // Fetch real on-chain data
     console.log("[Lending API] Fetching on-chain data...")
-    let lendingData = await fetchLendingData()
-    let dataSource = "on-chain"
+    const lendingData = await fetchLendingData()
+    let entry: LendingEntry
 
     if (lendingData.length === 0) {
       // RPC failed - try returning stale cached data first
-      const staleCached = getCached<LendingMarketData[]>(STALE_CACHE_KEY)
-      if (staleCached && staleCached.length > 0) {
+      const stale = getCached<StaleEntry>(STALE_CACHE_KEY)
+      if (stale && stale.data.length > 0) {
         console.log("[Lending API] RPC failed, returning stale cache")
-        setCached(cacheKey, staleCached, CACHE_TTL.lendingMarket)
-        return NextResponse.json(staleCached, {
-          headers: {
-            "X-Cache-Status": "STALE",
-            "X-Data-Source": "stale-cache",
-            "Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",
-          },
-        })
+        entry = { data: stale.data, source: "stale-cache", at: stale.at }
+        setCached(cacheKey, entry, CACHE_TTL.lendingMarket, { fixedExpiry: true })
+        return respond(entry, "STALE")
       }
 
-      // No stale cache - use fallback as last resort
+      // No stale cache - use fallback as last resort. It keeps its source when cached, so a hit still says "fallback".
       console.log("[Lending API] No stale cache, using fallback data")
-      lendingData = generateFallbackData()
-      dataSource = "fallback"
+      entry = { data: generateFallbackData(), source: "fallback", at: Date.now() }
     } else {
-      // Success - save to stale cache with 5 min TTL
-      setCached(STALE_CACHE_KEY, lendingData, 5 * 60 * 1000)
+      entry = { data: lendingData, source: "on-chain", at: Date.now() }
+      // Success - save to stale cache with 5 min hard expiry (reads must not extend it)
+      setCached<StaleEntry>(STALE_CACHE_KEY, { data: lendingData, at: entry.at }, STALE_TTL_MS, { fixedExpiry: true })
     }
 
     // Cache the response
-    setCached(cacheKey, lendingData, CACHE_TTL.lendingMarket)
-
-    return NextResponse.json(lendingData, {
-      headers: {
-        "X-Cache-Status": "MISS",
-        "X-Data-Source": dataSource,
-        "Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",
-      },
-    })
+    setCached(cacheKey, entry, CACHE_TTL.lendingMarket, { fixedExpiry: true })
+    return respond(entry, "MISS")
   } catch (error) {
     console.error("[Lending API] Error:", error)
 
     // On total failure, try stale cache before returning error
-    const staleCached = getCached<LendingMarketData[]>(STALE_CACHE_KEY)
-    if (staleCached && staleCached.length > 0) {
-      return NextResponse.json(staleCached, {
-        headers: {
-          "X-Cache-Status": "STALE",
-          "X-Data-Source": "stale-cache-error",
-        },
-      })
+    const stale = getCached<StaleEntry>(STALE_CACHE_KEY)
+    if (stale && stale.data.length > 0) {
+      return respond({ data: stale.data, source: "stale-cache-error", at: stale.at }, "STALE")
     }
 
     return NextResponse.json({ error: "Failed to fetch lending data" }, { status: 500 })
